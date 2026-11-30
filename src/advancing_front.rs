@@ -79,6 +79,17 @@ pub fn advancing_front(faces: Vec<Face>, points: Vec<Point3D>) -> Vec<Tetrahedro
     let mut tetrahedra: Vec<Tetrahedron> = Vec::new();
     let mut all_points: Vec<Point3D> = points;
 
+    // Indices for newly generated points must not collide with any existing
+    // vertex index (exporters deduplicate vertices by `index`), so start after
+    // the largest index used by the input faces or points.
+    let mut next_index: i64 = front
+        .iter()
+        .flat_map(|f| f.vertices())
+        .chain(all_points.iter().copied())
+        .map(|p| p.index)
+        .max()
+        .map_or(0, |m| m.checked_add(1).expect("vertex index overflow"));
+
     let max_iterations = front.len() * 100;
     let mut iterations = 0;
 
@@ -141,7 +152,8 @@ pub fn advancing_front(faces: Vec<Face>, points: Vec<Point3D>) -> Vec<Tetrahedro
                 .min(face.b.distance(&face.c))
                 .min(face.a.distance(&face.c));
             let ideal_dist = edge_len * 0.8;
-            let new_index = all_points.len() as i64;
+            let new_index = next_index;
+            next_index = next_index.checked_add(1).expect("vertex index overflow");
             let new_point = Point3D {
                 index: new_index,
                 x: centroid.0 + normal.0 * ideal_dist,
@@ -484,5 +496,41 @@ mod tests {
         assert!(!result.is_empty());
         // A cube needs at least 5 tetrahedra
         assert!(result.len() >= 5);
+    }
+
+    #[test]
+    fn test_generated_point_index_does_not_collide() {
+        // 1-based vertex numbering (as in OBJ files). The single open face has
+        // no apex candidate, so a new point is generated; it must get an index
+        // not already used by another vertex.
+        let a = Point3D {
+            index: 1,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let b = Point3D {
+            index: 2,
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let c = Point3D {
+            index: 3,
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        };
+        let tets = advancing_front(vec![Face { a, b, c }], vec![a, b, c]);
+        let first = tets[0];
+        let apex = first.d;
+        assert!(
+            ![a.index, b.index, c.index].contains(&apex.index),
+            "generated apex {:?} reuses an existing vertex index",
+            apex
+        );
+        // Consequence in an exporter that deduplicates by index:
+        let vtk = crate::export::tetrahedra_to_vtk(&[first], "t");
+        assert!(vtk.contains("POINTS 4 double"), "{}", vtk);
     }
 }
